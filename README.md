@@ -6,7 +6,7 @@ It runs on Windows, Linux, macOS, and BSD.
 
 ## Requirements
 
-- [opus-tools](https://github.com/xiph/opus-tools), so `opusenc` is on `PATH`
+- [opus-tools](https://www.opus-codec.org/downloads/), so `opusenc` is on `PATH`
 - Rust 1.85 or newer, to build
 
 ## Build
