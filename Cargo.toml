@@ -1,0 +1,9 @@
+[package]
+name = "syncopus"
+version = "0.1.0"
+edition = "2024"
+description = "Mirror a directory, reencoding FLAC, WAV, and AIFF to Opus"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+walkdir = "2.5"
