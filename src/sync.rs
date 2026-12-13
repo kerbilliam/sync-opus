@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -90,11 +90,13 @@ pub fn run(options: Options) -> Result<Summary, String> {
         );
     }
 
+    let already_done = work.skipped + work.failed;
     let (encoded, copied, failed) = execute(
         work.tasks,
         options.jobs,
         options.bitrate,
         options.discard_pictures,
+        already_done,
     );
 
     Ok(Summary {
@@ -337,17 +339,26 @@ fn execute(
     jobs: usize,
     bitrate: u32,
     discard_pictures: bool,
+    already_done: usize,
 ) -> (usize, usize, usize) {
-    if tasks.is_empty() {
+    let total = already_done + tasks.len();
+    if total == 0 {
         return (0, 0, 0);
     }
+    if tasks.is_empty() {
+        draw_progress(already_done, total);
+        eprintln!();
+        return (0, 0, 0);
+    }
+
+    draw_progress(already_done, total);
 
     let workers = jobs.max(1).min(tasks.len());
     let (job_tx, job_rx) = mpsc::channel();
     let job_rx = Arc::new(Mutex::new(job_rx));
     let (result_tx, result_rx) = mpsc::channel();
 
-    thread::scope(|scope| {
+    let (encoded, copied, failed, errors) = thread::scope(|scope| {
         for _ in 0..workers {
             let job_rx = Arc::clone(&job_rx);
             let result_tx = result_tx.clone();
@@ -358,22 +369,43 @@ fn execute(
             let _ = job_tx.send(task);
         }
         drop(job_tx);
+
+        let mut encoded = 0;
+        let mut copied = 0;
+        let mut failed = 0;
+        let mut errors = Vec::new();
+        let mut done = already_done;
+        for outcome in result_rx {
+            match outcome {
+                TaskOutcome::Encoded => encoded += 1,
+                TaskOutcome::Copied => copied += 1,
+                TaskOutcome::Failed { source, message } => {
+                    failed += 1;
+                    errors.push((source, message));
+                }
+            }
+            done += 1;
+            draw_progress(done, total);
+        }
+        (encoded, copied, failed, errors)
     });
 
-    let mut encoded = 0;
-    let mut copied = 0;
-    let mut failed = 0;
-    for outcome in result_rx {
-        match outcome {
-            TaskOutcome::Encoded => encoded += 1,
-            TaskOutcome::Copied => copied += 1,
-            TaskOutcome::Failed { source, message } => {
-                failed += 1;
-                eprintln!("syncopus: {}: {message}", source.display());
-            }
-        }
+    eprintln!();
+    for (source, message) in errors {
+        eprintln!("syncopus: {}: {message}", source.display());
     }
     (encoded, copied, failed)
+}
+
+fn progress_line(done: usize, total: usize) -> String {
+    let percent = done * 100 / total;
+    let width = total.to_string().len();
+    format!("{done:>width$}/{total} {percent:>3}%")
+}
+
+fn draw_progress(done: usize, total: usize) {
+    eprint!("\r{}", progress_line(done, total));
+    let _ = io::stderr().flush();
 }
 
 fn worker(
@@ -598,6 +630,15 @@ mod tests {
         bytes.extend_from_slice(&data_len.to_le_bytes());
         bytes.resize(bytes.len() + data_len as usize, 0);
         fs::write(path, bytes)
+    }
+
+    #[test]
+    fn progress_line_shows_count_and_percent() {
+        assert_eq!(progress_line(0, 10), " 0/10   0%");
+        assert_eq!(progress_line(1, 10), " 1/10  10%");
+        assert_eq!(progress_line(10, 10), "10/10 100%");
+        assert_eq!(progress_line(1, 3), "1/3  33%");
+        assert_eq!(progress_line(2, 3), "2/3  66%");
     }
 
     #[test]
